@@ -30,7 +30,7 @@ gcc 1d-worm-bot.c -o 1dwormbot -lncurses
 ```
 ----
 ## worm-bot.c
-- currently same logic from `1d-worm-bot.c` but the worm will crash into itself eventually
+- treats body as obstacles to avoid self crash and uses `BFS` to navigate around
 - you can control the speed by changing input in `usleep()` function in while loop in main function
 ```bash
 gcc worm-bot.c -o wormbot -lncurses

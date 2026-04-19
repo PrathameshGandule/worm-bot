@@ -29,6 +29,7 @@
  * SUCH DAMAGE.
  */
 
+#include <stdio.h>
 #include <sys/cdefs.h>
 #ifndef lint
 //__COPYRIGHT("@(#) Copyright (c) 1980, 1993\n\
@@ -56,12 +57,12 @@ static char sccsid[] = "@(#)worm.c	8.1 (Berkeley) 5/31/93";
 #include <termios.h>
 #include <unistd.h>
 
-#define newlink() (struct body *) malloc(sizeof (struct body));
+#define newlink() (struct body *)malloc(sizeof(struct body));
 #define HEAD '@'
 #define BODY 'o'
 #define LENGTH 7
 #define RUNLEN 8
-#define CNTRL(p) (p-'A'+1)
+#define CNTRL(p) (p - 'A' + 1)
 
 WINDOW *tv;
 WINDOW *stw;
@@ -80,23 +81,22 @@ int visible_len;
 int lastch;
 char outbuf[BUFSIZ];
 
-void	crash(void) __attribute__((__noreturn__));
-void	display(const struct body *, char);
-int	main(int, char **);
-void	leave(int) __attribute__((__noreturn__));
-void	life(void);
-void	newpos(struct body *);
-void	process(int);
-void	prize(void);
-int	rnd(int);
-void	setup(void);
-void	wake(int);
+void crash(void) __attribute__((__noreturn__));
+void display(const struct body *, char);
+int main(int, char **);
+void leave(int) __attribute__((__noreturn__));
+void life(void);
+void newpos(struct body *);
+void process(int);
+void prize(void);
+int rnd(int);
+void setup(void);
+void wake(int);
 char get_next_bot_move();
 
-int
-main(argc, argv)
-	int argc;
-	char **argv;
+int main(argc, argv)
+int argc;
+char **argv;
 {
 
 	/* Revoke setgid privileges */
@@ -126,10 +126,10 @@ main(argc, argv)
 	}
 	if (argc == 2)
 		start_len = atoi(argv[1]);
-	if ((start_len <= 0) || (start_len > ((LINES-3) * (COLS-2)) / 3))
+	if ((start_len <= 0) || (start_len > ((LINES - 3) * (COLS - 2)) / 3))
 		start_len = LENGTH;
-	stw = newwin(1, COLS-1, 0, 0);
-	tv = newwin(LINES-1, COLS-1, 1, 0);
+	stw = newwin(1, COLS - 1, 0, 0);
+	tv = newwin(LINES - 1, COLS - 1, 1, 0);
 	box(tv, '*', '*');
 	scrollok(tv, FALSE);
 	scrollok(stw, FALSE);
@@ -138,10 +138,9 @@ main(argc, argv)
 	refresh();
 	wrefresh(stw);
 	wrefresh(tv);
-	life();			/* Create the worm */
-	prize();		/* Put up a goal */
-	while(1)
-	{
+	life();	 /* Create the worm */
+	prize(); /* Put up a goal */
+	while (1) {
 		// if (running)
 		// {
 		// 	running--;
@@ -157,26 +156,147 @@ main(argc, argv)
 }
 
 char get_next_bot_move() {
-	// Implement your bot logic here to determine the next move
-	// For example, you can return 'h', 'j', 'k', or 'l' based on the current state of the game
-	// This is just a placeholder and should be replaced with actual logic
-	// printf("x: %d, y: %d\n", head->x - goody.x, head->y - goody.y); // Print the diff current position of the worm's head and price for debugging
-	// return 'l'; // Move left as an example
-	if(head->x < goody.x) {
-		return 'l'; // Move right
-	} else if(head->x > goody.x) {
-		return 'h'; // Move left
-	} else if(head->y < goody.y) {
-		return 'j'; // Move down
-	} else if(head->y > goody.y) {
-		return 'k'; // Move up
+	/*
+	 * BFS shortest-path to prize (goody.x, goody.y) on the tv grid.
+	 * Treat the worm body as obstacles. If growing==0 the tail
+	 * will move next turn so we allow stepping into the tail cell.
+	 * If no path is found, return any safe adjacent move (not into body
+	 * or wall). If none available, return lastch to keep current direction.
+	 */
+	int x0 = head->x;
+	int y0 = head->y;
+	int tx = goody.x;
+	int ty = goody.y;
+
+	int x_min = 1;
+	int x_max = COLS - 3; /* as used elsewhere (rnd(COLS-3)+1) */
+	int y_min = 1;
+	int y_max = LINES - 3; /* as used elsewhere (rnd(LINES-3)+1) */
+
+	int width = COLS;
+	int height = LINES;
+	int maxcells = width * height;
+
+	int *blocked = calloc(maxcells, sizeof(int));
+	int *visited = calloc(maxcells, sizeof(int));
+	int *parent = malloc(maxcells * sizeof(int));
+	if (!visited || !parent) {
+		free(blocked);
+		free(visited);
+		free(parent);
+		return lastch ? lastch : 'l';
 	}
-	return 'l'; // Default move (move right)
+	for (int i = 0; i < maxcells; i++)
+		parent[i] = -1;
+
+	/* mark body cells as blocked (visited) except head; allow tail if not
+	 * growing */
+	struct body *p;
+	for (p = head; p != NULL; p = p->prev) {
+		if (p == head)
+			continue;
+		if ((p == tail) && (growing == 0))
+			continue; /* tail will vacate */
+		int idx = p->y * width + p->x;
+		if (p->x >= 0 && p->x < width && p->y >= 0 && p->y < height)
+			blocked[idx] = 1;
+	}
+
+	/* bounds-check the target; if somehow out of bounds, fallback */
+	if (tx < x_min || tx > x_max || ty < y_min || ty > y_max) {
+		free(visited);
+		free(parent);
+		return lastch ? lastch : 'l';
+	}
+
+	/* BFS queue */
+	int *qx = malloc(maxcells * sizeof(int));
+	int *qy = malloc(maxcells * sizeof(int));
+	int qh = 0, qt = 0;
+	int start_idx = y0 * width + x0;
+	qx[qt] = x0;
+	qy[qt] = y0;
+	qt++;
+	visited[start_idx] = 1; /* mark start visited */
+	parent[start_idx] = -1;
+
+	int found = 0;
+	int dirs[4][2] = {
+		{-1, 0}, {0, 1}, {0, -1}, {1, 0}}; /* left, down, up, right */
+	while (qh < qt) {
+		int cx = qx[qh];
+		int cy = qy[qh];
+		qh++;
+		if (cx == tx && cy == ty) {
+			found = 1;
+			break;
+		}
+		for (int d = 0; d < 4; d++) {
+			int nx = cx + dirs[d][0];
+			int ny = cy + dirs[d][1];
+			if (nx < x_min || nx > x_max || ny < y_min || ny > y_max)
+				continue;
+			int nidx = ny * width + nx;
+			if (visited[nidx] || blocked[nidx])
+				continue;
+			visited[nidx] = 1;
+			parent[nidx] = cy * width + cx;
+			qx[qt] = nx;
+			qy[qt] = ny;
+			qt++;
+		}
+	}
+
+	char result = 0;
+	if (found) {
+		/* backtrack from target to find the first step */
+		int cur_idx = ty * width + tx;
+		int prev_idx = parent[cur_idx];
+		while (prev_idx != -1 && prev_idx != start_idx) {
+			cur_idx = prev_idx;
+			prev_idx = parent[cur_idx];
+		}
+		int nx = cur_idx % width;
+		int ny = cur_idx / width;
+		if (nx == x0 - 1 && ny == y0)
+			result = 'h';
+		else if (nx == x0 + 1 && ny == y0)
+			result = 'l';
+		else if (nx == x0 && ny == y0 - 1)
+			result = 'k';
+		else if (nx == x0 && ny == y0 + 1)
+			result = 'j';
+	}
+
+	/* fallback: pick any safe adjacent cell */
+	if (!result) {
+		int try_dx[4] = {-1, 0, 0, 1};
+		int try_dy[4] = {0, 1, -1, 0};
+		char try_ch[4] = {'h', 'j', 'k', 'l'};
+		for (int i = 0; i < 4; i++) {
+			int nx = x0 + try_dx[i];
+			int ny = y0 + try_dy[i];
+			if (nx < x_min || nx > x_max || ny < y_min || ny > y_max)
+				continue;
+			int nidx = ny * width + nx;
+			if (!blocked[nidx]) {
+				result = try_ch[i];
+				break;
+			}
+		}
+	}
+
+	if (!result)
+		result = lastch ? lastch : 'l';
+
+	free(visited);
+	free(parent);
+	free(qx);
+	free(qy);
+	return result;
 }
 
-void
-life()
-{
+void life() {
 	struct body *bp, *np;
 	int i, j = 1;
 
@@ -184,7 +304,7 @@ life()
 	head = newlink();
 	if (head == NULL)
 		err(1, NULL);
-	head->x = start_len % (COLS-5) + 2;
+	head->x = start_len % (COLS - 5) + 2;
 	head->y = LINES / 2;
 	head->next = NULL;
 	display(head, HEAD);
@@ -194,7 +314,7 @@ life()
 			err(1, NULL);
 		np->next = bp;
 		bp->prev = np;
-		if (((bp->x <= 2) && (j == 1)) || ((bp->x >= COLS-4) && (j == -1))) {
+		if (((bp->x <= 2) && (j == 1)) || ((bp->x >= COLS - 4) && (j == -1))) {
 			j *= -1;
 			np->x = bp->x;
 			np->y = bp->y + 1;
@@ -209,49 +329,40 @@ life()
 	visible_len = start_len + 1;
 }
 
-void
-display(pos, chr)
-	const struct body *pos;
-	char chr;
+void display(pos, chr) const struct body *pos;
+char chr;
 {
 	wmove(tv, pos->y, pos->x);
 	waddch(tv, chr);
 }
 
-void
-leave(dummy)
-	int dummy;
+void leave(dummy) int dummy;
 {
 	endwin();
 
-	if (dummy == 0){	/* called via crash() */
+	if (dummy == 0) { /* called via crash() */
 		printf("\nWell, you ran into something and the game is over.\n");
 		printf("Your final score was %d\n\n", score);
 	}
 	exit(0);
 }
 
-void
-wake(dummy)
-	int dummy __attribute__((__unused__));
+void wake(dummy) int dummy __attribute__((__unused__));
 {
 	signal(SIGALRM, wake);
 	fflush(stdout);
 	process(lastch);
 }
 
-int
-rnd(range)
-	int range;
+int rnd(range)
+int range;
 {
-	return abs((rand()>>5)+(rand()>>5)) % range;
+	return abs((rand() >> 5) + (rand() >> 5)) % range;
 }
 
-void
-newpos(bp)
-	struct body * bp;
+void newpos(bp) struct body *bp;
 {
-	if (visible_len == (LINES-3) * (COLS-3) - 1) {
+	if (visible_len == (LINES - 3) * (COLS - 3) - 1) {
 		endwin();
 
 		printf("\nYou won!\n");
@@ -259,98 +370,115 @@ newpos(bp)
 		exit(0);
 	}
 	do {
-		bp->y = rnd(LINES-3)+ 1;
-		bp->x = rnd(COLS-3) + 1;
+		bp->y = rnd(LINES - 3) + 1;
+		bp->x = rnd(COLS - 3) + 1;
 		wmove(tv, bp->y, bp->x);
-	} while(winch(tv) != ' ');
+	} while (winch(tv) != ' ');
 }
 
-void
-prize()
-{
+void prize() {
 	int value;
 
 	value = rnd(9) + 1;
 	newpos(&goody);
-	waddch(tv, value+'0');
+	waddch(tv, value + '0');
 	wrefresh(tv);
 }
 
-void
-process(ch)
-	int ch;
+void process(ch) int ch;
 {
-	int x,y;
+	int x, y;
 	struct body *nh;
 
 	alarm(0);
 	x = head->x;
 	y = head->y;
-	switch(ch)
-	{
+	switch (ch) {
 #ifdef KEY_LEFT
-		case KEY_LEFT:
+	case KEY_LEFT:
 #endif
-		case 'h':
-			x--; break;
+	case 'h':
+		x--;
+		break;
 
 #ifdef KEY_DOWN
-		case KEY_DOWN:
+	case KEY_DOWN:
 #endif
-		case 'j':
-			y++; break;
+	case 'j':
+		y++;
+		break;
 
 #ifdef KEY_UP
-		case KEY_UP:
+	case KEY_UP:
 #endif
-		case 'k':
-			y--; break;
+	case 'k':
+		y--;
+		break;
 
 #ifdef KEY_RIGHT
-		case KEY_RIGHT:
+	case KEY_RIGHT:
 #endif
-		case 'l':
-			x++; break;
+	case 'l':
+		x++;
+		break;
 
-		case 'H': x--; running = RUNLEN; ch = tolower(ch); break;
-		case 'J': y++; running = RUNLEN/2; ch = tolower(ch); break;
-		case 'K': y--; running = RUNLEN/2; ch = tolower(ch); break;
-		case 'L': x++; running = RUNLEN; ch = tolower(ch); break;
-		case '\f': setup(); return;
+	case 'H':
+		x--;
+		running = RUNLEN;
+		ch = tolower(ch);
+		break;
+	case 'J':
+		y++;
+		running = RUNLEN / 2;
+		ch = tolower(ch);
+		break;
+	case 'K':
+		y--;
+		running = RUNLEN / 2;
+		ch = tolower(ch);
+		break;
+	case 'L':
+		x++;
+		running = RUNLEN;
+		ch = tolower(ch);
+		break;
+	case '\f':
+		setup();
+		return;
 
-		case ERR:
-		case CNTRL('C'):
-		case CNTRL('D'):
-			crash();
-			return;
+	case ERR:
+	case CNTRL('C'):
+	case CNTRL('D'):
+		crash();
+		return;
 
-		default: if (! running) alarm(1);
-			   return;
+	default:
+		if (!running)
+			alarm(1);
+		return;
 	}
 	lastch = ch;
-	if (growing == 0)
-	{
+	if (growing == 0) {
 		display(tail, ' ');
 		tail->next->prev = NULL;
 		nh = tail->next;
 		free(tail);
 		tail = nh;
 		visible_len--;
-	}
-	else growing--;
+	} else
+		growing--;
 	display(head, BODY);
 	wmove(tv, y, x);
-	if (isdigit(ch = winch(tv)))
-	{
-		growing += ch-'0';
+	if (isdigit(ch = winch(tv))) {
+		growing += ch - '0';
 		prize();
 		score += growing;
 		running = 0;
 		wmove(stw, 0, COLS - 12);
 		wprintw(stw, "Score: %3d", score);
 		wrefresh(stw);
-	}
-	else if(ch != ' ') crash();
+	} else if (ch != ' ')
+		crash();
 	nh = newlink();
 	if (nh == NULL)
 		err(1, NULL);
@@ -362,8 +490,7 @@ process(ch)
 	display(nh, HEAD);
 	head = nh;
 	visible_len++;
-	if (!(slow && running))
-	{
+	if (!(slow && running)) {
 		wmove(tv, head->y, head->x);
 		wrefresh(tv);
 	}
@@ -371,15 +498,9 @@ process(ch)
 		alarm(1);
 }
 
-void
-crash()
-{
-	leave(0);
-}
+void crash() { leave(0); }
 
-void
-setup()
-{
+void setup() {
 	clear();
 	refresh();
 	touchwin(stw);
